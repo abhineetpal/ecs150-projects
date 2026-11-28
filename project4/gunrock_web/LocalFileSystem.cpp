@@ -172,7 +172,7 @@ int LocalFileSystem::read(int inodeNumber, void *buffer, int size) {
 
   int bytesRead = 0;
   int directIdx = 0;
-  char* tmp_buffer[numBlocksNeeded(size) * UFS_BLOCK_SIZE];
+  char tmp_buffer[numBlocksNeeded(size) * UFS_BLOCK_SIZE];
   while (size > 0) {
     disk->readBlock(inode.direct[directIdx], tmp_buffer + (UFS_BLOCK_SIZE * directIdx));
     bytesRead += size > UFS_BLOCK_SIZE ? UFS_BLOCK_SIZE : size;
@@ -370,15 +370,27 @@ int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
   inodes[inodeNumber - 1] = inode; // inodes start at 1 but array is 0-indexed
   writeInodeRegion(&super, inodes);
 
-  char* tmp_buffer[numBlocksNeeded(size) * UFS_BLOCK_SIZE];
+  char tmp_buffer[numBlocksNeeded(size) * UFS_BLOCK_SIZE];
   memcpy(tmp_buffer, buffer, size);
   for (int i = 0; i < numBlocksAllocated; i++) {
-    disk->writeBlock(inode.direct[i], (char*)(buffer) + (UFS_BLOCK_SIZE * i));
+    disk->writeBlock(inode.direct[i], tmp_buffer + (UFS_BLOCK_SIZE * i));
   }
   return size;
 }
 
 int LocalFileSystem::unlink(int parentInodeNumber, string name) {
-  return 0;
+  if (name.size() > 28) return -EINVALIDNAME;
+  if ((name == ".") || (name == "..")) return -EUNLINKNOTALLOWED;
+
+  inode_t parentInode;
+  if (stat(parentInodeNumber, &parentInode) < 0) return -EINVALIDINODE;
+  if (parentInode.type != UFS_DIRECTORY) return -EINVALIDINODE;
+
+  int inodeNum = lookup(parentInodeNumber, name);
+  if (inodeNum < 0) return 0; // name doesn't exist in parent directory
+
+  inode_t inode;
+  stat(inodeNum, &inode);
+  if ((inode.type == UFS_DIRECTORY) && (inode.size != 0)) return -EDIRNOTEMPTY;
 }
 
