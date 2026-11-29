@@ -42,7 +42,7 @@ int findFreeInode(super_t *super, unsigned char *inodeBitmap) {
 // Returns -ENOTENOUGHSPACE if there are no free data blocks
 int findFreeDataBlock(super_t *super, unsigned char *dataBitmap) {
   int dataBlockNum;
-  for (dataBlockNum = 0; dataBlockNum < super->num_data; dataBlockNum++) {
+  for (dataBlockNum = 1; dataBlockNum < super->num_data; dataBlockNum++) { // data block 0 is reserved
     int idx = dataBlockNum / 8;
     unsigned char bitmapByte = dataBitmap[idx];
     if (bitmapByte == 255) dataBlockNum = ((idx + 1) * 8) + 1; // go to LSB of next byte if this one is full
@@ -59,9 +59,9 @@ int findFreeDataBlock(super_t *super, unsigned char *dataBitmap) {
 }
 
 // Clears the bit associated with the inode in the bitmap
-// Does NOT handle deallocating data blocks pointed to by the inode
+// Does NOT handle freeing data blocks pointed to by the inode
 void freeInode(int inodeNum, unsigned char *inodeBitmap) {
-  if (inodeNum < 3) return; // inodes 1 and 2 are reserved and cannot be deallocated
+  if (inodeNum < 3) return; // inodes 1 and 2 are reserved and cannot be freed
 
   int idx = (inodeNum - 1) / 8;
   unsigned char shiftBy = (inodeNum - 1) % 8;
@@ -70,6 +70,8 @@ void freeInode(int inodeNum, unsigned char *inodeBitmap) {
 
 // Clears the bit associated with the data block in the bitmap
 void freeDataBlock(int dataBlockNum, unsigned char *dataBitmap) {
+  if (dataBlockNum == 0) return; // data block 0 is reserved and cannot be freed
+
   int idx = dataBlockNum / 8;
   unsigned char shiftBy = dataBlockNum % 8;
   dataBitmap[idx] &= ~(1 << shiftBy);
@@ -138,7 +140,8 @@ int LocalFileSystem::lookup(int parentInodeNumber, string name) {
 
   int num_entries = parentInode.size / sizeof(dir_ent_t);
   int num_entries_searched = 0;
-  for (int dataBlockNum : parentInode.direct) {
+  for (int i = 0; i < numBlocksNeeded(parentInode.size); i++) {
+    int dataBlockNum = parentInode.direct[i];
     dir_ent_t dir_entries[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
     disk->readBlock(dataBlockNum, dir_entries);
 
@@ -365,7 +368,7 @@ int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
   }
 
   inode.size = size;
-  inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len];
+  inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
   readInodeRegion(&super, inodes);
   inodes[inodeNumber - 1] = inode; // inodes start at 1 but array is 0-indexed
   writeInodeRegion(&super, inodes);
@@ -386,11 +389,82 @@ int LocalFileSystem::unlink(int parentInodeNumber, string name) {
   if (stat(parentInodeNumber, &parentInode) < 0) return -EINVALIDINODE;
   if (parentInode.type != UFS_DIRECTORY) return -EINVALIDINODE;
 
-  int inodeNum = lookup(parentInodeNumber, name);
-  if (inodeNum < 0) return 0; // name doesn't exist in parent directory
+  int num_entries = parentInode.size / sizeof(dir_ent_t);
+  int num_entries_searched = 0;
+  int parentNumBlocksAllocated = numBlocksNeeded(parentInode.size);
+  for (int i = 0; i < parentNumBlocksAllocated; i++) {
+    int dataBlockNum = parentInode.direct[i];
+    dir_ent_t dir_entries[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
+    disk->readBlock(dataBlockNum, dir_entries);
 
-  inode_t inode;
-  stat(inodeNum, &inode);
-  if ((inode.type == UFS_DIRECTORY) && (inode.size != 0)) return -EDIRNOTEMPTY;
+    int dir_entry_idx = 0;
+    bool isFreeDataBlock = true;
+    bool entriesUpdated = false;
+    for (dir_ent_t dir_entry : dir_entries) {
+      if (num_entries_searched == num_entries) break;
+      if (dir_entry.name == name) {
+        int inodeNum = dir_entry.inum;
+        inode_t inode;
+        stat(inodeNum, &inode);
+        if ((inode.type == UFS_DIRECTORY) && (inode.size > (2 * sizeof(dir_ent_t)))) return -EDIRNOTEMPTY;
+        dir_entry.inum = 0;
+
+        super_t super;
+        readSuperBlock(&super);
+
+        unsigned char inodeBitmap[UFS_BLOCK_SIZE * super.inode_bitmap_len];
+        readInodeBitmap(&super, inodeBitmap);
+
+        unsigned char dataBitmap[UFS_BLOCK_SIZE * super.data_bitmap_len];
+        readDataBitmap(&super, dataBitmap);
+
+        for (int j = 0; j < numBlocksNeeded(inode.size); j++) {
+          freeDataBlock(inode.direct[j], dataBitmap);
+        }
+        freeInode(inodeNum, inodeBitmap);
+
+        writeInodeBitmap(&super, inodeBitmap);
+        writeDataBitmap(&super, dataBitmap);
+
+        dir_entries[dir_entry_idx] = dir_entry;
+        entriesUpdated = true;
+      }
+      if (dir_entry.inum != 0) isFreeDataBlock = false;
+
+      num_entries_searched++;
+      dir_entry_idx++;
+    }
+
+    if (isFreeDataBlock) {
+      super_t super;
+      readSuperBlock(&super);
+
+      unsigned char dataBitmap[UFS_BLOCK_SIZE * super.data_bitmap_len];
+      readDataBitmap(&super, dataBitmap);
+      freeDataBlock(dataBlockNum, dataBitmap);
+      writeDataBitmap(&super, dataBitmap);
+
+      parentInode.size -= dir_entry_idx * sizeof(dir_ent_t);
+      bool copy = false;
+      for (int j = 0; j < parentNumBlocksAllocated - 1; j++) {
+        if (parentInode.direct[j] == dataBlockNum) copy = true;
+        if (copy) parentInode.direct[j] = parentInode.direct[j + 1];
+      }
+
+      inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
+      readInodeRegion(&super, inodes);
+      inodes[parentInodeNumber - 1] = parentInode; // inodes start at 1 but array is 0-indexed
+      writeInodeRegion(&super, inodes);
+
+      return 0; // if data block was all free then that means that a directory entry was just freed
+    }
+    else {
+      if (entriesUpdated) {
+        disk->writeBlock(dataBlockNum, dir_entries);
+        return 0;
+      }
+    }
+  }
+  return 0;
 }
 
