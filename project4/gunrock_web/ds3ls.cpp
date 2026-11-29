@@ -63,7 +63,9 @@ int main(int argc, char *argv[]) {
         return 1;
       }
 
-      for (dir_ent_t dir_entry : dir_entries) {
+      vector<dir_ent_t> dir_entry_vec(dir_entries, dir_entries + (inode.size / sizeof(dir_ent_t)));
+      std::sort(dir_entry_vec.begin(), dir_entry_vec.end(), compareByName);
+      for (dir_ent_t dir_entry : dir_entry_vec) {
         cout << dir_entry.inum << "\t" << dir_entry.name << endl;
       }
       break;
