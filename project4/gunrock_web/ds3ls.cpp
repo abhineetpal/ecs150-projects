@@ -40,6 +40,8 @@ int main(int argc, char *argv[]) {
     inodeNum = fileSystem->lookup(inodeNum, individualDir);
     if (inodeNum < 0) {
       cerr << errorMessage << endl;
+      delete disk;
+      delete fileSystem;
       return 1;
     }
   }
@@ -47,6 +49,8 @@ int main(int argc, char *argv[]) {
   inode_t inode;
   if (fileSystem->stat(inodeNum, &inode) < 0) {
     cerr << errorMessage << endl;
+    delete disk;
+    delete fileSystem;
     return 1;
   }
 
@@ -60,6 +64,8 @@ int main(int argc, char *argv[]) {
       dir_ent_t dir_entries[inode.size / sizeof(dir_ent_t)];
       if (fileSystem->read(inodeNum, dir_entries, inode.size) < 0) {
         cerr << errorMessage << endl;
+        delete disk;
+        delete fileSystem;
         return 1;
       }
 
@@ -73,8 +79,13 @@ int main(int argc, char *argv[]) {
     
     default:
       cerr << errorMessage << endl;
+      delete disk;
+      delete fileSystem;
       return 1;
   }
+
+  delete disk;
+  delete fileSystem;
   
   return 0;
 }
