@@ -32,10 +32,11 @@ int main(int argc, char *argv[]) {
   string directory = string(argv[2]);
   stringstream dirStream(directory);
 
-  int inodeNum = 2; // start at root directory inode
+  int inodeNum = 0; // start at root directory inode
   string individualDir;
   string lastDir;
   while (getline(dirStream, individualDir, '/')) {
+    if (individualDir == "") continue;
     lastDir = individualDir;
     inodeNum = fileSystem->lookup(inodeNum, individualDir);
     if (inodeNum < 0) {

@@ -22,12 +22,12 @@ int numBlocksNeeded(int size) {
 // Returns -ENOTENOUGHSPACE if there are no free inodes
 int findFreeInode(super_t *super, unsigned char *inodeBitmap) {
   int inodeNum;
-  for (inodeNum = 3; inodeNum < super->num_inodes; inodeNum++) { // inodes 1 and 2 are reserved
-    int idx = (inodeNum - 1) / 8;
+  for (inodeNum = 0; inodeNum < super->num_inodes; inodeNum++) {
+    int idx = inodeNum / 8;
     unsigned char bitmapByte = inodeBitmap[idx];
     if (bitmapByte == 255) inodeNum = ((idx + 1) * 8) + 1; // go to LSB of next byte if this one is full
     else {
-      unsigned char shiftBy = (inodeNum - 1) % 8;
+      unsigned char shiftBy = inodeNum % 8;
       if (!((bitmapByte >> shiftBy) & 0x01)) {
         bitmapByte |= 1 << shiftBy;
         inodeBitmap[idx] = bitmapByte;
@@ -61,10 +61,8 @@ int findFreeDataBlock(super_t *super, unsigned char *dataBitmap) {
 // Clears the bit associated with the inode in the bitmap
 // Does NOT handle freeing data blocks pointed to by the inode
 void freeInode(int inodeNum, unsigned char *inodeBitmap) {
-  if (inodeNum < 3) return; // inodes 1 and 2 are reserved and cannot be freed
-
-  int idx = (inodeNum - 1) / 8;
-  unsigned char shiftBy = (inodeNum - 1) % 8;
+  int idx = inodeNum / 8;
+  unsigned char shiftBy = inodeNum % 8;
   inodeBitmap[idx] &= ~(1 << shiftBy);
 }
 
@@ -155,7 +153,7 @@ int LocalFileSystem::lookup(int parentInodeNumber, string name) {
 }
 
 int LocalFileSystem::stat(int inodeNumber, inode_t *inode) {
-  if (inodeNumber < 1) return -EINVALIDINODE;
+  if (inodeNumber < 0) return -EINVALIDINODE;
 
   super_t super;
   readSuperBlock(&super);
@@ -163,7 +161,7 @@ int LocalFileSystem::stat(int inodeNumber, inode_t *inode) {
 
   inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
   readInodeRegion(&super, inodes);
-  *inode = inodes[inodeNumber - 1]; // inodes start from 1 but array is 0-indexed
+  *inode = inodes[inodeNumber];
   return 0;
 }
 
@@ -253,7 +251,7 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 
       inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
       readInodeRegion(&super, inodes);
-      inodes[parentInodeNumber - 1] = parentInode; // inodes start from 1 but array is 0-indexed
+      inodes[parentInodeNumber] = parentInode;
       writeInodeRegion(&super, inodes);
 
       int lastBlockIdx = parentNumBlocksAllocated - 1;
@@ -282,7 +280,7 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 
       inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
       readInodeRegion(&super, inodes);
-      inodes[parentInodeNumber - 1] = parentInode; // inodes start from 1 but array is 0-indexed
+      inodes[parentInodeNumber] = parentInode;
       writeInodeRegion(&super, inodes);
 
       int lastBlockIdx = parentNumBlocksAllocated;
@@ -292,11 +290,11 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 
   inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
   readInodeRegion(&super, inodes);
-  inode_t newInode = inodes[inodeNum - 1]; // inodes start from 1 but array is 0-indexed
+  inode_t newInode = inodes[inodeNum];
   newInode.type = type;
   newInode.size = type == UFS_REGULAR_FILE ? 0 : (2 * sizeof(dir_ent_t));
   newInode.direct[0] = dataBlockNum;
-  inodes[inodeNum - 1] = newInode;
+  inodes[inodeNum] = newInode;
   writeInodeRegion(&super, inodes);
 
   if (type == UFS_DIRECTORY) {
@@ -370,7 +368,7 @@ int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
   inode.size = size;
   inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
   readInodeRegion(&super, inodes);
-  inodes[inodeNumber - 1] = inode; // inodes start at 1 but array is 0-indexed
+  inodes[inodeNumber] = inode;
   writeInodeRegion(&super, inodes);
 
   char tmp_buffer[numBlocksNeeded(size) * UFS_BLOCK_SIZE];
@@ -406,7 +404,7 @@ int LocalFileSystem::unlink(int parentInodeNumber, string name) {
         int inodeNum = dir_entry.inum;
         inode_t inode;
         stat(inodeNum, &inode);
-        if ((inode.type == UFS_DIRECTORY) && (inode.size > (2 * sizeof(dir_ent_t)))) return -EDIRNOTEMPTY;
+        if ((inode.type == UFS_DIRECTORY) && ((unsigned long)(inode.size) > (2 * sizeof(dir_ent_t)))) return -EDIRNOTEMPTY;
         dir_entry.inum = 0;
 
         super_t super;
@@ -447,13 +445,13 @@ int LocalFileSystem::unlink(int parentInodeNumber, string name) {
       parentInode.size -= dir_entry_idx * sizeof(dir_ent_t);
       bool copy = false;
       for (int j = 0; j < parentNumBlocksAllocated - 1; j++) {
-        if (parentInode.direct[j] == dataBlockNum) copy = true;
+        if (parentInode.direct[j] == (unsigned int)dataBlockNum) copy = true;
         if (copy) parentInode.direct[j] = parentInode.direct[j + 1];
       }
 
       inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
       readInodeRegion(&super, inodes);
-      inodes[parentInodeNumber - 1] = parentInode; // inodes start at 1 but array is 0-indexed
+      inodes[parentInodeNumber] = parentInode;
       writeInodeRegion(&super, inodes);
 
       return 0; // if data block was all free then that means that a directory entry was just freed

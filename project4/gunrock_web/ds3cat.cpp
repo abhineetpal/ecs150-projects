@@ -10,7 +10,7 @@
 using namespace std;
 
 // Returns number of blocks needed to store size bytes
-int numBlocksNeeded(int size) {
+int numBlocksRequired(int size) {
   if (size == 0) return 1;
 
   int blocks = size / UFS_BLOCK_SIZE;
@@ -45,7 +45,7 @@ int main(int argc, char *argv[]) {
   }
 
   cout << "File blocks" << endl;
-  for (int i = 0; i < numBlocksNeeded(inode.size); i++) {
+  for (int i = 0; i < numBlocksRequired(inode.size); i++) {
     cout << inode.direct[i] << endl;
   }
   cout << endl;
