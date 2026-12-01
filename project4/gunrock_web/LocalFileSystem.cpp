@@ -163,7 +163,7 @@ int LocalFileSystem::stat(int inodeNumber, inode_t *inode) {
 }
 
 int LocalFileSystem::read(int inodeNumber, void *buffer, int size) {
-  if (size <= 0) return -EINVALIDSIZE;
+  if (size < 0) return -EINVALIDSIZE;
 
   inode_t inode;
   if (stat(inodeNumber, &inode) != 0) return -EINVALIDINODE;
@@ -219,73 +219,52 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 
   int num_entries = parentInode.size / sizeof(dir_ent_t);
   int parentNumBlocksAllocated = numBlocksNeeded(parentInode.size);
-  bool existing_free_entry_found = false;
   dir_ent_t dir_entries[parentNumBlocksAllocated * UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
   read(parentInodeNumber, dir_entries, parentInode.size);
-  for (int i = 2; i < num_entries; i++) { // first two entries are . and ..
-    dir_ent_t dir_entry = dir_entries[i];
-    if (dir_entry.inum == 0) {
-      existing_free_entry_found = true;
-      dir_entry.inum = inodeNum;
-      memset(dir_entry.name, 0, 28); // remove old name before writing new name
-      memcpy(dir_entry.name, name.c_str(), name.size());
-      dir_entries[i] = dir_entry;
+  if (parentInode.size < (parentNumBlocksAllocated * UFS_BLOCK_SIZE)) {
+    dir_ent_t new_dir_entry = dir_entries[num_entries];
+    new_dir_entry.inum = inodeNum;
+    memset(new_dir_entry.name, 0, 28); // remove garbage
+    memcpy(new_dir_entry.name, name.c_str(), name.size());
+    dir_entries[num_entries] = new_dir_entry;
+    parentInode.size += sizeof(dir_ent_t);
 
-      for (int j = 0; j < parentNumBlocksAllocated; j++) {
-        disk->writeBlock(parentInode.direct[j], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * j));
-      }
+    inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
+    readInodeRegion(&super, inodes);
+    inodes[parentInodeNumber] = parentInode;
+    writeInodeRegion(&super, inodes);
 
-      writeInodeBitmap(&super, inodeBitmap);
-      writeDataBitmap(&super, dataBitmap);
-      break;
-    }
+    int lastBlockIdx = parentNumBlocksAllocated - 1;
+    disk->writeBlock(parentInode.direct[lastBlockIdx], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * lastBlockIdx));
+
+    writeInodeBitmap(&super, inodeBitmap);
+    writeDataBitmap(&super, dataBitmap);
   }
-  if (!existing_free_entry_found) {
-    if (parentInode.size < (parentNumBlocksAllocated * UFS_BLOCK_SIZE)) {
-      dir_ent_t new_dir_entry = dir_entries[num_entries];
-      new_dir_entry.inum = inodeNum;
-      memset(new_dir_entry.name, 0, 28); // remove garbage
-      memcpy(new_dir_entry.name, name.c_str(), name.size());
-      dir_entries[num_entries] = new_dir_entry;
-      parentInode.size += sizeof(dir_ent_t);
+  else {
+    if (parentNumBlocksAllocated == DIRECT_PTRS) return -ENOTENOUGHSPACE;
 
-      inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
-      readInodeRegion(&super, inodes);
-      inodes[parentInodeNumber] = parentInode;
-      writeInodeRegion(&super, inodes);
+    int parentNewDataBlockNum = findFreeDataBlock(&super, dataBitmap);
+    if (parentNewDataBlockNum < 0) return -ENOTENOUGHSPACE;
 
-      int lastBlockIdx = parentNumBlocksAllocated - 1;
-      disk->writeBlock(parentInode.direct[lastBlockIdx], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * lastBlockIdx));
+    dir_ent_t new_dir_entry_block[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
+    dir_ent_t new_dir_entry = new_dir_entry_block[0];
+    new_dir_entry.inum = inodeNum;
+    memset(new_dir_entry.name, 0, 28); // remove garbage
+    memcpy(new_dir_entry.name, name.c_str(), name.size());
+    new_dir_entry_block[0] = new_dir_entry;
+    parentInode.size += sizeof(dir_ent_t);
+    parentInode.direct[parentNumBlocksAllocated] = parentNewDataBlockNum;
 
-      writeInodeBitmap(&super, inodeBitmap);
-      writeDataBitmap(&super, dataBitmap);
-    }
-    else {
-      if (parentNumBlocksAllocated == DIRECT_PTRS) return -ENOTENOUGHSPACE;
+    writeInodeBitmap(&super, inodeBitmap);
+    writeDataBitmap(&super, dataBitmap);
 
-      int parentNewDataBlockNum = findFreeDataBlock(&super, dataBitmap);
-      if (parentNewDataBlockNum < 0) return -ENOTENOUGHSPACE;
+    inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
+    readInodeRegion(&super, inodes);
+    inodes[parentInodeNumber] = parentInode;
+    writeInodeRegion(&super, inodes);
 
-      dir_ent_t new_dir_entry_block[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
-      dir_ent_t new_dir_entry = new_dir_entry_block[0];
-      new_dir_entry.inum = inodeNum;
-      memset(new_dir_entry.name, 0, 28); // remove garbage
-      memcpy(new_dir_entry.name, name.c_str(), name.size());
-      new_dir_entry_block[0] = new_dir_entry;
-      parentInode.size += sizeof(dir_ent_t);
-      parentInode.direct[parentNumBlocksAllocated] = parentNewDataBlockNum;
-
-      writeInodeBitmap(&super, inodeBitmap);
-      writeDataBitmap(&super, dataBitmap);
-
-      inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
-      readInodeRegion(&super, inodes);
-      inodes[parentInodeNumber] = parentInode;
-      writeInodeRegion(&super, inodes);
-
-      int lastBlockIdx = parentNumBlocksAllocated;
-      disk->writeBlock(parentInode.direct[lastBlockIdx], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * lastBlockIdx));
-    }
+    int lastBlockIdx = parentNumBlocksAllocated;
+    disk->writeBlock(parentInode.direct[lastBlockIdx], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * lastBlockIdx));
   }
 
   inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
@@ -320,11 +299,11 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 }
 
 int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
-  if (size <= 0) return -EINVALIDSIZE;
+  if (size < 0) return -EINVALIDSIZE;
 
   inode_t inode;
   if (stat(inodeNumber, &inode) != 0) return -EINVALIDINODE;
-  if (inode.type == UFS_DIRECTORY) return -EINVALIDTYPE;
+  if (inode.type != UFS_REGULAR_FILE) return -EINVALIDTYPE;
 
   int numBlocksAllocated = numBlocksNeeded(inode.size);
   int requiredBlocks = numBlocksNeeded(size);
@@ -337,8 +316,8 @@ int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
     readDataBitmap(&super, dataBitmap);
     
     while (numBlocksAllocated > requiredBlocks) {
-      freeDataBlock(&super, inode.direct[numBlocksAllocated - 1], dataBitmap);
       numBlocksAllocated--;
+      freeDataBlock(&super, inode.direct[numBlocksAllocated], dataBitmap);
     }
     writeDataBitmap(&super, dataBitmap);
   }
@@ -387,96 +366,56 @@ int LocalFileSystem::unlink(int parentInodeNumber, string name) {
   if (stat(parentInodeNumber, &parentInode) != 0) return -EINVALIDINODE;
   if (parentInode.type != UFS_DIRECTORY) return -EINVALIDINODE;
 
+  int numBlocksAllocated = numBlocksNeeded(parentInode.size);
+  dir_ent_t dir_entries[numBlocksAllocated * UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
+  read(parentInodeNumber, dir_entries, parentInode.size);
+
   int num_entries = parentInode.size / sizeof(dir_ent_t);
-  int num_entries_searched = 0;
-  int parentNumBlocksAllocated = numBlocksNeeded(parentInode.size);
-  for (int i = 0; i < parentNumBlocksAllocated; i++) {
-    int dataBlockNum = parentInode.direct[i];
-    dir_ent_t dir_entries[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
-    disk->readBlock(dataBlockNum, dir_entries);
+  bool copy = false;
+  for (int i = 0; i < num_entries; i++) {
+    if (dir_entries[i].name == name) {
+      inode_t inode;
+      stat(dir_entries[i].inum, &inode);
+      if ((inode.type == UFS_DIRECTORY) && ((unsigned long)(inode.size) > (2 * sizeof(dir_ent_t)))) return -EDIRNOTEMPTY;
+      copy = true;
 
-    int dir_entry_idx = 0;
-    bool isFreeDataBlock = true;
-    bool entriesUpdated = false;
-    bool lastEntryFreed = false;
-    for (dir_ent_t dir_entry : dir_entries) {
-      if (num_entries_searched == num_entries) break;
-      if (dir_entry.name == name) {
-        int inodeNum = dir_entry.inum;
-        inode_t inode;
-        stat(inodeNum, &inode);
-        if ((inode.type == UFS_DIRECTORY) && ((unsigned long)(inode.size) > (2 * sizeof(dir_ent_t)))) return -EDIRNOTEMPTY;
-        dir_entry.inum = 0;
-
-        super_t super;
-        readSuperBlock(&super);
-
-        unsigned char inodeBitmap[UFS_BLOCK_SIZE * super.inode_bitmap_len];
-        readInodeBitmap(&super, inodeBitmap);
-
-        unsigned char dataBitmap[UFS_BLOCK_SIZE * super.data_bitmap_len];
-        readDataBitmap(&super, dataBitmap);
-
-        for (int j = 0; j < numBlocksNeeded(inode.size); j++) {
-          freeDataBlock(&super, inode.direct[j], dataBitmap);
-        }
-        freeInode(inodeNum, inodeBitmap);
-
-        writeInodeBitmap(&super, inodeBitmap);
-        writeDataBitmap(&super, dataBitmap);
-
-        dir_entries[dir_entry_idx] = dir_entry;
-        entriesUpdated = true;
-        if (num_entries_searched == (num_entries - 1)) lastEntryFreed = true;
-      }
-      if (dir_entry.inum != 0) isFreeDataBlock = false;
-
-      num_entries_searched++;
-      dir_entry_idx++;
-    }
-
-    if (isFreeDataBlock) {
       super_t super;
       readSuperBlock(&super);
 
+      unsigned char inodeBitmap[UFS_BLOCK_SIZE * super.inode_bitmap_len];
+      readInodeBitmap(&super, inodeBitmap);
+
       unsigned char dataBitmap[UFS_BLOCK_SIZE * super.data_bitmap_len];
       readDataBitmap(&super, dataBitmap);
-      freeDataBlock(&super, dataBlockNum, dataBitmap);
-      writeDataBitmap(&super, dataBitmap);
 
-      parentInode.size -= dir_entry_idx * sizeof(dir_ent_t);
-      bool copy = false;
-      for (int j = 0; j < parentNumBlocksAllocated - 1; j++) {
-        if (parentInode.direct[j] == (unsigned int)dataBlockNum) copy = true;
-        if (copy) parentInode.direct[j] = parentInode.direct[j + 1];
+      for (int j = 0; j < numBlocksNeeded(inode.size); j++) {
+        freeDataBlock(&super, inode.direct[j], dataBitmap);
       }
+      freeInode(dir_entries[i].inum, inodeBitmap);
+
+      parentInode.size -= sizeof(dir_ent_t);
+      if (numBlocksNeeded(parentInode.size) < numBlocksAllocated) {
+        numBlocksAllocated--;
+        freeDataBlock(&super, parentInode.direct[numBlocksAllocated], dataBitmap);
+      }
+
+      writeInodeBitmap(&super, inodeBitmap);
+      writeDataBitmap(&super, dataBitmap);
 
       inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
       readInodeRegion(&super, inodes);
       inodes[parentInodeNumber] = parentInode;
       writeInodeRegion(&super, inodes);
-
-      return 0; // if data block was all free then that means that a directory entry was just freed
     }
-    else {
-      if (entriesUpdated) {
-        if (lastEntryFreed) {
-          super_t super;
-          readSuperBlock(&super);
+    if (copy && (i < (num_entries - 1))) dir_entries[i] = dir_entries[i + 1];
+  }
 
-          parentInode.size -= sizeof(dir_ent_t);
-          inode_t inodes[UFS_BLOCK_SIZE * super.inode_region_len / sizeof(inode_t)];
-          readInodeRegion(&super, inodes);
-          inodes[parentInodeNumber] = parentInode;
-          writeInodeRegion(&super, inodes);
-
-          return 0;
-        }
-        else disk->writeBlock(dataBlockNum, dir_entries);
-        return 0;
-      }
+  if (copy) {
+    for (int i = 0; i < numBlocksAllocated; i++) {
+      disk->writeBlock(parentInode.direct[i], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * i));
     }
   }
+
   return 0;
 }
 

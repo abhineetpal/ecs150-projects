@@ -22,7 +22,7 @@ int main(int argc, char *argv[]) {
   int parentInode = stoi(argv[2]);
   string entryName = string(argv[3]);
 
-  if (fileSystem->unlink(parentInode, entryName) < 0) {
+  if (fileSystem->unlink(parentInode, entryName) != 0) {
     cerr << "Error removing entry" << endl;
     delete disk;
     delete fileSystem;
