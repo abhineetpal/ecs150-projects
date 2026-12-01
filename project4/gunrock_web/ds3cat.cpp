@@ -50,15 +50,16 @@ int main(int argc, char *argv[]) {
   }
   cout << endl;
 
-  char data[inode.size];
+  char data[inode.size + 1]; // add extra byte for terminating character
   if (fileSystem->read(inodeNumber, data, inode.size) < 0) {
     cerr << errorMessage << endl;
     delete disk;
     delete fileSystem;
     return 1;
   }
+  data[inode.size] = '\0';
   cout << "File data" << endl;
-  cout << data << endl;
+  cout << data;
 
   delete disk;
   delete fileSystem;

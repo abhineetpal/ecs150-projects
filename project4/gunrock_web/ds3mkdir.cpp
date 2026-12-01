@@ -17,12 +17,20 @@ int main(int argc, char *argv[]) {
   }
 
   // Parse command line arguments
-  /*
   Disk *disk = new Disk(argv[1], UFS_BLOCK_SIZE);
   LocalFileSystem *fileSystem = new LocalFileSystem(disk);
   int parentInode = stoi(argv[2]);
   string directory = string(argv[3]);
-  */
+
+  if (fileSystem->create(parentInode, UFS_DIRECTORY, directory) < 0) {
+    cerr << "Error creating directory" << endl;
+    delete disk;
+    delete fileSystem;
+    return 1;
+  }
+
+  delete disk;
+  delete fileSystem;
   
   return 0;
 }
