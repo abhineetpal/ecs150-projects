@@ -50,7 +50,7 @@ int main(int argc, char *argv[]) {
   } while (status > 0);
 
   int bytesToWrite = file_str.size();
-  if (bytesToWrite != fileSystem->write(dstInode, file_str.c_str(), bytesToWrite)) {
+  if (fileSystem->write(dstInode, file_str.c_str(), bytesToWrite) < 0) {
     cerr << "Could not write to dst_file" << endl;
     delete disk;
     delete fileSystem;
