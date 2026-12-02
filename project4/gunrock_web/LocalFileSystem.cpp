@@ -187,7 +187,7 @@ int LocalFileSystem::read(int inodeNumber, void *buffer, int size) {
 }
 
 int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
-  if (name.size() > 28) return -EINVALIDNAME;
+  if (name.size() > DIR_ENT_NAME_SIZE) return -EINVALIDNAME;
 
   inode_t parentInode;
   if (stat(parentInodeNumber, &parentInode) != 0) return -EINVALIDINODE;
@@ -224,7 +224,7 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
   if (parentInode.size < (parentNumBlocksAllocated * UFS_BLOCK_SIZE)) {
     dir_ent_t new_dir_entry = dir_entries[num_entries];
     new_dir_entry.inum = inodeNum;
-    memset(new_dir_entry.name, 0, 28); // remove garbage
+    memset(new_dir_entry.name, 0, DIR_ENT_NAME_SIZE); // remove garbage
     memcpy(new_dir_entry.name, name.c_str(), name.size());
     dir_entries[num_entries] = new_dir_entry;
     parentInode.size += sizeof(dir_ent_t);
@@ -249,7 +249,7 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
     dir_ent_t new_dir_entry_block[UFS_BLOCK_SIZE / sizeof(dir_ent_t)];
     dir_ent_t new_dir_entry = new_dir_entry_block[0];
     new_dir_entry.inum = inodeNum;
-    memset(new_dir_entry.name, 0, 28); // remove garbage
+    memset(new_dir_entry.name, 0, DIR_ENT_NAME_SIZE); // remove garbage
     memcpy(new_dir_entry.name, name.c_str(), name.size());
     new_dir_entry_block[0] = new_dir_entry;
     parentInode.size += sizeof(dir_ent_t);
@@ -264,7 +264,7 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
     writeInodeRegion(&super, inodes);
 
     int lastBlockIdx = parentNumBlocksAllocated;
-    disk->writeBlock(parentInode.direct[lastBlockIdx], dir_entries + ((UFS_BLOCK_SIZE / sizeof(dir_ent_t)) * lastBlockIdx));
+    disk->writeBlock(parentInode.direct[lastBlockIdx], new_dir_entry_block);
   }
 
   inode_t inodes[super.inode_region_len * UFS_BLOCK_SIZE / sizeof(inode_t)];
@@ -281,13 +281,13 @@ int LocalFileSystem::create(int parentInodeNumber, int type, string name) {
 
     dir_ent_t this_dir_entry = new_dir_entries[0];
     this_dir_entry.inum = inodeNum;
-    memset(this_dir_entry.name, 0, 28); // remove garbage
+    memset(this_dir_entry.name, 0, DIR_ENT_NAME_SIZE); // remove garbage
     this_dir_entry.name[0] = '.';
     new_dir_entries[0] = this_dir_entry;
 
     dir_ent_t parent_dir_entry = new_dir_entries[1];
     parent_dir_entry.inum = parentInodeNumber;
-    memset(parent_dir_entry.name, 0, 28); // remove garbage
+    memset(parent_dir_entry.name, 0, DIR_ENT_NAME_SIZE); // remove garbage
     parent_dir_entry.name[0] = '.';
     parent_dir_entry.name[1] = '.';
     new_dir_entries[1] = parent_dir_entry;
@@ -359,7 +359,7 @@ int LocalFileSystem::write(int inodeNumber, const void *buffer, int size) {
 }
 
 int LocalFileSystem::unlink(int parentInodeNumber, string name) {
-  if (name.size() > 28) return -EINVALIDNAME;
+  if (name.size() > DIR_ENT_NAME_SIZE) return -EINVALIDNAME;
   if ((name == ".") || (name == "..")) return -EUNLINKNOTALLOWED;
 
   inode_t parentInode;
